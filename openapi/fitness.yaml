@@ -1,0 +1,442 @@
+openapi: 3.0.3
+info:
+  title: Fitness API (Lambda Fitness)
+  version: 0.2.0
+  description: >
+    Rotas de treino e dieta servidas pela Lambda Fitness atras do
+    API Gateway unico. O user_id vem do JWT (claim sub, HS256), nunca do body
+    ou da URL. Recurso de outro usuario responde 404. Toda rota exige
+    Authorization Bearer e responde 401 sem token valido.
+    "Dia" sempre no horario de Brasilia (America/Sao_Paulo).
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/v1
+    variables:
+      apiId: { default: xxxxxxxx }
+      region: { default: sa-east-1 }
+security:
+  - bearerAuth: []
+tags:
+  - name: Catalogo
+  - name: Treino
+  - name: Sessao
+  - name: Dieta
+
+# Toda operacao abaixo usa a mesma integracao proxy com a Lambda Fitness:
+#   x-amazon-apigateway-integration:
+#     type: aws_proxy
+#     httpMethod: POST
+#     uri: arn:aws:apigateway:{region}:lambda:path/2015-03-31/functions/{LambdaFitnessArn}/invocations
+
+paths:
+  /exercicios:
+    get:
+      tags: [Catalogo]
+      operationId: listarExercicios
+      summary: Lista ou busca exercicios (o agente resolve nome -> id aqui)
+      description: Catalogo global. Ate 200 resultados, ordenados por nome.
+      parameters:
+        - { name: nome, in: query, schema: { type: string }, description: 'Busca parcial, sem diferenciar maiusculas' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Exercicio' } } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+    post:
+      tags: [Catalogo]
+      operationId: criarExercicio
+      summary: Cadastra exercicio no catalogo global
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ExercicioInput' } } } }
+      responses:
+        '201': { description: Criado, content: { application/json: { schema: { $ref: '#/components/schemas/Exercicio' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '409': { description: 'EXERCICIO_JA_EXISTE: nome ja cadastrado (sem diferenciar maiusculas)', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+
+  /treinos:
+    get:
+      tags: [Treino]
+      operationId: listarTreinos
+      summary: Lista os treinos (fichas) do usuario
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Treino' } } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+    post:
+      tags: [Treino]
+      operationId: criarTreino
+      summary: Cria treino (ex. A1)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TreinoInput' } } } }
+      responses:
+        '201': { description: Criado, content: { application/json: { schema: { $ref: '#/components/schemas/Treino' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '409': { $ref: '#/components/responses/TreinoJaExiste' }
+
+  /treinos/{treinoId}:
+    parameters: [ { $ref: '#/components/parameters/TreinoId' } ]
+    get:
+      tags: [Treino]
+      operationId: obterTreino
+      summary: Treino com os exercicios do plano
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TreinoDetalhe' } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+    put:
+      tags: [Treino]
+      operationId: atualizarTreino
+      summary: Atualiza nome e descricao
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TreinoInput' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Treino' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+        '409': { $ref: '#/components/responses/TreinoJaExiste' }
+    delete:
+      tags: [Treino]
+      operationId: excluirTreino
+      summary: Exclui treino sem sessoes registradas
+      description: Treino com historico nao e excluido; exclua as sessoes antes.
+      responses:
+        '204': { description: Excluido }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+        '409': { description: 'TREINO_COM_SESSOES: o treino tem sessoes registradas', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+
+  /treinos/{treinoId}/exercicios:
+    parameters: [ { $ref: '#/components/parameters/TreinoId' } ]
+    put:
+      tags: [Treino]
+      operationId: definirExerciciosDoTreino
+      summary: Substitui a lista de exercicios do plano (ordem e alvos)
+      description: >
+        Lista vazia limpa o plano. Exercicios que continuam no plano mantem o id
+        (treino_exercicio.id); os removidos ficam com treino_exercicio_id = null
+        nas sessoes antigas, preservando o historico. exercicio_id e ordem nao
+        podem se repetir.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/TreinoExercicioInput' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TreinoDetalhe' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /treinos/{treinoId}/progressao:
+    parameters: [ { $ref: '#/components/parameters/TreinoId' } ]
+    get:
+      tags: [Treino]
+      operationId: progressaoDoTreino
+      summary: Carga maxima e volume (soma de carga x reps) por data, por exercicio
+      parameters:
+        - { name: exercicioId, in: query, schema: { type: integer } }
+        - { name: de, in: query, schema: { type: string, format: date } }
+        - { name: ate, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/ProgressaoPonto' } } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /sessoes:
+    get:
+      tags: [Sessao]
+      operationId: listarSessoes
+      summary: Lista sessoes do usuario (mais recentes primeiro)
+      parameters:
+        - { name: treinoId, in: query, schema: { type: integer } }
+        - { name: de, in: query, schema: { type: string, format: date } }
+        - { name: ate, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Sessao' } } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+    post:
+      tags: [Sessao]
+      operationId: registrarSessao
+      summary: Registra a sessao inteira (exercicios + series) numa transacao
+      description: >
+        Usada pela tool MCP register_exercise_progress. Se treino_exercicio_id vier
+        nulo e o exercicio fizer parte do plano do treino, o vinculo plano x feito e
+        preenchido automaticamente. Exercicio fora do plano e aceito (fica null).
+        Se informado, treino_exercicio_id deve pertencer ao treino (senao 400).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/SessaoInput' } } } }
+      responses:
+        '201': { description: Criada, content: { application/json: { schema: { $ref: '#/components/schemas/SessaoDetalhe' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /sessoes/{sessaoId}:
+    parameters: [ { $ref: '#/components/parameters/SessaoId' } ]
+    get:
+      tags: [Sessao]
+      operationId: obterSessao
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SessaoDetalhe' } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+    delete:
+      tags: [Sessao]
+      operationId: excluirSessao
+      responses:
+        '204': { description: Excluida (com exercicios e series) }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /alimentos:
+    get:
+      tags: [Dieta]
+      operationId: listarAlimentos
+      summary: Lista ou busca alimentos (catalogo global, valores por 100 g)
+      parameters:
+        - { name: nome, in: query, schema: { type: string }, description: 'Busca parcial, sem diferenciar maiusculas' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Alimento' } } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+    post:
+      tags: [Dieta]
+      operationId: criarAlimento
+      summary: Cadastra alimento no catalogo global
+      description: Usada pelo agente quando o alimento falado nao esta no catalogo (macros estimados pelo LLM).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AlimentoInput' } } } }
+      responses:
+        '201': { description: Criado, content: { application/json: { schema: { $ref: '#/components/schemas/Alimento' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '409': { description: 'ALIMENTO_JA_EXISTE: nome ja cadastrado (sem diferenciar maiusculas)', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+
+  /refeicoes:
+    get:
+      tags: [Dieta]
+      operationId: listarRefeicoes
+      summary: Refeicoes do dia, com macros por item e totais
+      parameters: [ { $ref: '#/components/parameters/Data' } ]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/RefeicaoDetalhe' } } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+    post:
+      tags: [Dieta]
+      operationId: registrarRefeicao
+      summary: Registra refeicao com itens numa transacao
+      description: Usada pela tool MCP register_meal. Calorias e macros sao calculados, nunca enviados.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RefeicaoInput' } } } }
+      responses:
+        '201': { description: Criada, content: { application/json: { schema: { $ref: '#/components/schemas/RefeicaoDetalhe' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /refeicoes/{refeicaoId}:
+    parameters: [ { $ref: '#/components/parameters/RefeicaoId' } ]
+    get:
+      tags: [Dieta]
+      operationId: obterRefeicao
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/RefeicaoDetalhe' } } } }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+    delete:
+      tags: [Dieta]
+      operationId: excluirRefeicao
+      responses:
+        '204': { description: Excluida (com itens) }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+        '404': { $ref: '#/components/responses/NaoEncontrado' }
+
+  /resumo-diario:
+    get:
+      tags: [Dieta]
+      operationId: resumoDiario
+      summary: Totais de kcal e macros do dia (calculados)
+      parameters: [ { $ref: '#/components/parameters/DataObrigatoria' } ]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ResumoDiario' } } } }
+        '400': { $ref: '#/components/responses/ErroValidacao' }
+        '401': { $ref: '#/components/responses/NaoAutorizado' }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  parameters:
+    TreinoId: { name: treinoId, in: path, required: true, schema: { type: integer } }
+    SessaoId: { name: sessaoId, in: path, required: true, schema: { type: integer } }
+    RefeicaoId: { name: refeicaoId, in: path, required: true, schema: { type: integer } }
+    Data: { name: data, in: query, schema: { type: string, format: date }, description: Dia no horario de Brasilia. Padrao hoje }
+    DataObrigatoria: { name: data, in: query, required: true, schema: { type: string, format: date }, description: Dia no horario de Brasilia }
+
+  responses:
+    ErroValidacao: { description: 'VALIDACAO: dados invalidos', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+    NaoAutorizado: { description: 'NAO_AUTORIZADO: token ausente, invalido ou expirado', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+    NaoEncontrado: { description: 'Recurso nao existe ou nao e do usuario (ex. TREINO_NAO_ENCONTRADO, EXERCICIO_NAO_ENCONTRADO, ALIMENTO_NAO_ENCONTRADO)', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+    TreinoJaExiste: { description: 'TREINO_JA_EXISTE: o usuario ja tem um treino com esse nome (sem diferenciar maiusculas)', content: { application/json: { schema: { $ref: '#/components/schemas/Erro' } } } }
+
+  schemas:
+    Erro:
+      type: object
+      required: [codigo, mensagem]
+      properties:
+        codigo:
+          type: string
+          example: EXERCICIO_NAO_ENCONTRADO
+          description: >
+            VALIDACAO, NAO_AUTORIZADO, ROTA_NAO_ENCONTRADA, METODO_NAO_PERMITIDO,
+            EXERCICIO_NAO_ENCONTRADO, TREINO_NAO_ENCONTRADO, SESSAO_NAO_ENCONTRADA,
+            ALIMENTO_NAO_ENCONTRADO, REFEICAO_NAO_ENCONTRADA, EXERCICIO_JA_EXISTE,
+            ALIMENTO_JA_EXISTE, TREINO_JA_EXISTE, TREINO_COM_SESSOES, ERRO_INTERNO
+        mensagem: { type: string }
+
+    ExercicioInput:
+      type: object
+      required: [nome]
+      properties:
+        nome: { type: string, maxLength: 120, example: Leg press }
+    Exercicio:
+      allOf:
+        - { type: object, required: [id], properties: { id: { type: integer, example: 1 } } }
+        - { $ref: '#/components/schemas/ExercicioInput' }
+
+    TreinoInput:
+      type: object
+      required: [nome]
+      properties:
+        nome: { type: string, maxLength: 60, example: A1 }
+        descricao: { type: string, maxLength: 300, nullable: true, example: Pernas (quadriceps) }
+    Treino:
+      allOf:
+        - { type: object, required: [id], properties: { id: { type: integer, example: 1 } } }
+        - { $ref: '#/components/schemas/TreinoInput' }
+    TreinoExercicioInput:
+      type: object
+      required: [exercicio_id, ordem]
+      properties:
+        exercicio_id: { type: integer, example: 1 }
+        ordem: { type: integer, minimum: 1, maximum: 100, example: 2 }
+        series_alvo: { type: integer, minimum: 1, maximum: 50, nullable: true, example: 4 }
+        reps_alvo: { type: integer, minimum: 1, maximum: 1000, nullable: true, example: 10 }
+    TreinoExercicio:
+      allOf:
+        - { $ref: '#/components/schemas/TreinoExercicioInput' }
+        - { type: object, properties: { id: { type: integer }, exercicio_nome: { type: string } } }
+    TreinoDetalhe:
+      allOf:
+        - { $ref: '#/components/schemas/Treino' }
+        - { type: object, properties: { exercicios: { type: array, items: { $ref: '#/components/schemas/TreinoExercicio' } } } }
+
+    SerieInput:
+      type: object
+      required: [numero, carga_kg, repeticoes]
+      properties:
+        numero: { type: integer, minimum: 1, maximum: 50, example: 1 }
+        carga_kg: { type: number, minimum: 0, maximum: 2000, example: 200 }
+        repeticoes: { type: integer, minimum: 1, maximum: 1000, example: 9 }
+    Serie:
+      allOf:
+        - { type: object, properties: { id: { type: integer } } }
+        - { $ref: '#/components/schemas/SerieInput' }
+    SessaoExercicioInput:
+      type: object
+      required: [exercicio_id, ordem, series]
+      properties:
+        exercicio_id: { type: integer, example: 1 }
+        treino_exercicio_id: { type: integer, nullable: true, example: 2, description: Opcional; nulo = vinculo automatico com o plano }
+        ordem: { type: integer, minimum: 1, maximum: 100, example: 1, description: Unica na sessao }
+        series: { type: array, minItems: 1, items: { $ref: '#/components/schemas/SerieInput' }, description: numero unico por exercicio }
+    SessaoInput:
+      type: object
+      required: [treino_id, data, exercicios]
+      properties:
+        treino_id: { type: integer, example: 1 }
+        data: { type: string, format: date, example: '2026-11-27' }
+        exercicios: { type: array, minItems: 1, items: { $ref: '#/components/schemas/SessaoExercicioInput' } }
+    Sessao:
+      type: object
+      properties:
+        id: { type: integer, example: 10 }
+        treino_id: { type: integer, example: 1 }
+        data: { type: string, format: date }
+    SessaoDetalhe:
+      allOf:
+        - { $ref: '#/components/schemas/Sessao' }
+        - type: object
+          properties:
+            exercicios:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: integer, example: 100 }
+                  exercicio_id: { type: integer }
+                  exercicio_nome: { type: string }
+                  treino_exercicio_id: { type: integer, nullable: true }
+                  ordem: { type: integer }
+                  series: { type: array, items: { $ref: '#/components/schemas/Serie' } }
+    ProgressaoPonto:
+      type: object
+      properties:
+        data: { type: string, format: date }
+        exercicio_id: { type: integer }
+        exercicio_nome: { type: string }
+        carga_max: { type: number, example: 210 }
+        volume: { type: number, example: 3570 }
+
+    AlimentoInput:
+      type: object
+      required: [nome, kcal_100g, proteina_g, carbo_g, gordura_g]
+      properties:
+        nome: { type: string, maxLength: 120, example: Arroz branco cozido }
+        kcal_100g: { type: number, minimum: 0, maximum: 1000, example: 128 }
+        proteina_g: { type: number, minimum: 0, maximum: 100, example: 2.5 }
+        carbo_g: { type: number, minimum: 0, maximum: 100, example: 28.1 }
+        gordura_g: { type: number, minimum: 0, maximum: 100, example: 0.2 }
+    Alimento:
+      allOf:
+        - { type: object, required: [id], properties: { id: { type: integer, example: 1 } } }
+        - { $ref: '#/components/schemas/AlimentoInput' }
+    Macros:
+      type: object
+      description: Calculado (valor_100g x quantidade_g / 100), 1 casa decimal
+      properties:
+        kcal: { type: number, example: 382.8 }
+        proteina_g: { type: number, example: 42.2 }
+        carbo_g: { type: number, example: 42.2 }
+        gordura_g: { type: number, example: 3.3 }
+    RefeicaoInput:
+      type: object
+      required: [data_hora, tipo, itens]
+      properties:
+        data_hora: { type: string, format: date-time, example: '2026-11-27T12:30:00-03:00', description: Sem fuso explicito = horario de Brasilia }
+        tipo: { type: string, enum: [cafe_da_manha, almoco, lanche, jantar, ceia, pre_treino, pos_treino] }
+        itens:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [alimento_id, quantidade_g]
+            properties:
+              alimento_id: { type: integer, example: 1 }
+              quantidade_g: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 10000, example: 150 }
+    RefeicaoDetalhe:
+      type: object
+      properties:
+        id: { type: integer, example: 21 }
+        data_hora: { type: string, format: date-time, description: Sempre em -03:00 }
+        tipo: { type: string }
+        itens:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              alimento_id: { type: integer }
+              alimento_nome: { type: string }
+              quantidade_g: { type: number }
+              macros: { $ref: '#/components/schemas/Macros' }
+        totais: { $ref: '#/components/schemas/Macros' }
+    ResumoDiario:
+      type: object
+      properties:
+        data: { type: string, format: date }
+        total_refeicoes: { type: integer }
+        totais: { $ref: '#/components/schemas/Macros' }
